@@ -1,0 +1,3 @@
+display_name: Google Sheets API
+short_description: Secure curl-only Google Sheets/Drive operations with batchUpdate editing and JSON envelope responses.
+default_prompt: Use this skill to read, write, append, move, and format Google Sheets data using curl-only API calls with strict env-based Bearer auth and safe error handling.
