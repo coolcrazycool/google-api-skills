@@ -1,7 +1,7 @@
 ---
 name: google-sheets-api
 description: Use Google Sheets and Google Drive APIs via curl-only flow for spreadsheet discovery, metadata reads, value reads/writes, row insert/move/highlight, and full spreadsheets.batchUpdate editing with strict Bearer-token security and structured error handling.
-metadata: {"openclaw":{"requires":{"bins":["curl","jq"],"env":["GOOGLE_API_TOKEN"]},"primaryEnv":"GOOGLE_API_TOKEN"}}
+metadata: {"openclaw":{"requires":{"bins":["curl","jq","openssl"],"env":["GOOGLE_ACCESS_JSON_BASE64"]},"primaryEnv":"GOOGLE_ACCESS_JSON_BASE64"}}
 ---
 
 # Google Sheets API Skill (curl-only)
@@ -21,7 +21,7 @@ Use this skill to perform complete Google Sheets operations through direct `curl
 
 Required:
 
-- `GOOGLE_API_TOKEN` (OAuth2 Bearer access token)
+- `GOOGLE_ACCESS_JSON_BASE64` (Service Account JSON encoded in base64)
 
 Optional defaults:
 
@@ -29,6 +29,8 @@ Optional defaults:
 - `GOOGLE_DRIVE_API_BASE_URL=https://www.googleapis.com/drive/v3`
 - `GOOGLE_DEFAULT_SPREADSHEET_ID=<empty>`
 - `GOOGLE_HTTP_TIMEOUT=30`
+- `GOOGLE_API_TOKEN=<session cache>`
+- `GOOGLE_API_TOKEN_EXPIRE_TIME=<session cache unix epoch>`
 
 Recommended helper vars for requests:
 
@@ -37,21 +39,29 @@ Recommended helper vars for requests:
 
 ## Token Source Policy (strict)
 
-1. Use `GOOGLE_API_TOKEN` as the only source of Bearer token.
-2. Do not accept token from CLI flags, payload JSON, files, or hardcoded literals.
-3. Before every API call, check token presence:
+1. Use `GOOGLE_ACCESS_JSON_BASE64` as the mandatory credential source.
+2. Do not accept credential material from CLI flags, payload JSON, or hardcoded literals.
+3. Mint `GOOGLE_API_TOKEN` and `GOOGLE_API_TOKEN_EXPIRE_TIME` from service-account JWT flow for scopes:
+   - `https://www.googleapis.com/auth/cloud-platform`
+   - `https://www.googleapis.com/auth/spreadsheets`
+   - `https://www.googleapis.com/auth/drive.readonly`
+4. Refresh token when:
+   - `GOOGLE_API_TOKEN` is missing, or
+   - `GOOGLE_API_TOKEN_EXPIRE_TIME` is missing, or
+   - current time > `GOOGLE_API_TOKEN_EXPIRE_TIME`.
+5. Before every API call, check token presence:
 
 ```bash
 test -n "${GOOGLE_API_TOKEN:-}" || { echo "missing GOOGLE_API_TOKEN"; exit 1; }
 ```
 
-4. Use header only in this form:
+6. Use header only in this form:
 
 ```bash
 -H "Authorization: Bearer ${GOOGLE_API_TOKEN}"
 ```
 
-5. Never print `${GOOGLE_API_TOKEN}` in logs, error traces, or assistant-visible output.
+7. Never print `${GOOGLE_API_TOKEN}` in logs, error traces, or assistant-visible output.
 
 ## Requirements
 
@@ -700,8 +710,13 @@ Use this repository script for full live regression against a real spreadsheet w
 
 `.e2e.env` must define:
 
-- `GOOGLE_API_TOKEN`
+- `GOOGLE_ACCESS_JSON_BASE64`
 - `GOOGLE_DEFAULT_SPREADSHEET_ID`
+
+Session cache (managed by suite when token is minted/refreshed):
+
+- `GOOGLE_API_TOKEN`
+- `GOOGLE_API_TOKEN_EXPIRE_TIME`
 
 Suite behavior:
 

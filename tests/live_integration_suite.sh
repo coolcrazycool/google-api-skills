@@ -10,8 +10,8 @@ fi
 # shellcheck disable=SC1090
 source "$ENV_FILE"
 
+: "${GOOGLE_ACCESS_JSON_BASE64:?GOOGLE_ACCESS_JSON_BASE64 is required}"
 : "${GOOGLE_DEFAULT_SPREADSHEET_ID:?GOOGLE_DEFAULT_SPREADSHEET_ID is required}"
-: "${GOOGLE_API_TOKEN:?GOOGLE_API_TOKEN is required}"
 
 GOOGLE_SHEETS_API_BASE_URL="${GOOGLE_SHEETS_API_BASE_URL:-https://sheets.googleapis.com/v4}"
 GOOGLE_DRIVE_API_BASE_URL="${GOOGLE_DRIVE_API_BASE_URL:-https://www.googleapis.com/drive/v3}"
@@ -20,6 +20,117 @@ SPREADSHEET_ID="$GOOGLE_DEFAULT_SPREADSHEET_ID"
 
 TMP_DIR="$(mktemp -d)"
 TMP_SHEET_ID=""
+
+decode_b64_to_file() {
+  local encoded="$1"
+  local output_file="$2"
+  if printf '%s' "$encoded" | base64 --decode >"$output_file" 2>/dev/null; then
+    return 0
+  fi
+  if printf '%s' "$encoded" | base64 -d >"$output_file" 2>/dev/null; then
+    return 0
+  fi
+  if printf '%s' "$encoded" | openssl base64 -d -A >"$output_file" 2>/dev/null; then
+    return 0
+  fi
+  return 1
+}
+
+b64url() {
+  openssl base64 -A | tr '+/' '-_' | tr -d '='
+}
+
+current_epoch_for_jwt() {
+  local http_date parsed
+  http_date="$(curl -sSI --max-time "${GOOGLE_HTTP_TIMEOUT:-30}" https://oauth2.googleapis.com/token | awk 'BEGIN{IGNORECASE=1} /^date:/{sub(/^date:[[:space:]]*/,""); print; exit}')"
+  if [[ -n "$http_date" ]]; then
+    parsed="$(perl -MTime::Piece -e 'my $d=$ARGV[0]; my $t=eval { Time::Piece->strptime($d, "%a, %d %b %Y %H:%M:%S %Z") }; if ($t) { print $t->epoch }' "$http_date" 2>/dev/null || true)"
+    if [[ "$parsed" =~ ^[0-9]+$ ]]; then
+      printf '%s\n' "$parsed"
+      return 0
+    fi
+  fi
+  date +%s
+}
+
+mint_access_token_from_sa() {
+  local now iat exp header payload header_b64 payload_b64 unsigned key_file signature assertion
+  local client_email token_uri private_key scopes token_response token expires_in ttl
+  local sa_file
+
+  sa_file="$(mktemp "$TMP_DIR/sa.XXXXXX.json")"
+  if ! decode_b64_to_file "$GOOGLE_ACCESS_JSON_BASE64" "$sa_file"; then
+    echo "[FAIL] cannot decode GOOGLE_ACCESS_JSON_BASE64" >&2
+    exit 1
+  fi
+
+  client_email="$(jq -r '.client_email // empty' "$sa_file")"
+  token_uri="$(jq -r '.token_uri // "https://oauth2.googleapis.com/token"' "$sa_file")"
+  private_key="$(jq -r '.private_key // empty' "$sa_file")"
+  if [[ -z "$client_email" || -z "$private_key" ]]; then
+    echo "[FAIL] invalid service account json in GOOGLE_ACCESS_JSON_BASE64" >&2
+    exit 1
+  fi
+
+  scopes="https://www.googleapis.com/auth/cloud-platform https://www.googleapis.com/auth/spreadsheets https://www.googleapis.com/auth/drive.readonly"
+  now="$(current_epoch_for_jwt)"
+  iat="$((now - 60))"
+  exp="$((iat + 3600))"
+  header='{"alg":"RS256","typ":"JWT"}'
+  payload="$(jq -cn --arg iss "$client_email" --arg scope "$scopes" --arg aud "$token_uri" --argjson iat "$iat" --argjson exp "$exp" '{iss:$iss,scope:$scope,aud:$aud,iat:$iat,exp:$exp}')"
+  header_b64="$(printf '%s' "$header" | b64url)"
+  payload_b64="$(printf '%s' "$payload" | b64url)"
+  unsigned="${header_b64}.${payload_b64}"
+
+  key_file="$(mktemp "$TMP_DIR/key.XXXXXX.pem")"
+  printf '%s\n' "$private_key" > "$key_file"
+  signature="$(printf '%s' "$unsigned" | openssl dgst -sha256 -sign "$key_file" | b64url)"
+  assertion="${unsigned}.${signature}"
+
+  token_response="$(
+    curl -sS --max-time "${GOOGLE_HTTP_TIMEOUT:-30}" \
+      -X POST "$token_uri" \
+      -H "Content-Type: application/x-www-form-urlencoded" \
+      --data-urlencode "grant_type=urn:ietf:params:oauth:grant-type:jwt-bearer" \
+      --data-urlencode "assertion=$assertion"
+  )"
+
+  token="$(jq -r '.access_token // empty' <<<"$token_response")"
+  expires_in="$(jq -r '.expires_in // 3600' <<<"$token_response")"
+  if [[ -z "$token" || "$token" == "null" ]]; then
+    echo "[FAIL] cannot mint access token from service account credentials" >&2
+    echo "$token_response" | jq -c '.' >&2
+    exit 1
+  fi
+
+  if [[ ! "$expires_in" =~ ^[0-9]+$ ]]; then
+    expires_in=3600
+  fi
+  ttl="$((expires_in - 60))"
+  if (( ttl < 60 )); then
+    ttl=60
+  fi
+
+  export GOOGLE_API_TOKEN="$token"
+  export GOOGLE_API_TOKEN_EXPIRE_TIME="$((now + ttl))"
+}
+
+now_epoch="$(date +%s)"
+need_refresh="false"
+if [[ -z "${GOOGLE_API_TOKEN:-}" || -z "${GOOGLE_API_TOKEN_EXPIRE_TIME:-}" ]]; then
+  need_refresh="true"
+elif [[ ! "${GOOGLE_API_TOKEN_EXPIRE_TIME}" =~ ^[0-9]+$ ]]; then
+  need_refresh="true"
+elif (( now_epoch > GOOGLE_API_TOKEN_EXPIRE_TIME )); then
+  need_refresh="true"
+fi
+
+if [[ "$need_refresh" == "true" ]]; then
+  mint_access_token_from_sa
+fi
+
+: "${GOOGLE_API_TOKEN:?GOOGLE_API_TOKEN is required}"
+: "${GOOGLE_API_TOKEN_EXPIRE_TIME:?GOOGLE_API_TOKEN_EXPIRE_TIME is required}"
 
 cleanup() {
   local rc=$?

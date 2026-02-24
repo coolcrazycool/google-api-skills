@@ -21,16 +21,18 @@ Current upstream API bases:
 ## Requirements
 - `curl`
 - `jq`
-- OAuth2 Bearer token for Google APIs
+- `openssl`
 
 Required env variables in `.e2e.env`:
-- `GOOGLE_API_TOKEN`
+- `GOOGLE_ACCESS_JSON_BASE64` (base64-encoded Service Account JSON)
 - `GOOGLE_DEFAULT_SPREADSHEET_ID`
 
 Optional env variables:
 - `GOOGLE_SHEETS_API_BASE_URL` (default: `https://sheets.googleapis.com/v4`)
 - `GOOGLE_DRIVE_API_BASE_URL` (default: `https://www.googleapis.com/drive/v3`)
 - `GOOGLE_HTTP_TIMEOUT` (default: `30`)
+- `GOOGLE_API_TOKEN` (session cache)
+- `GOOGLE_API_TOKEN_EXPIRE_TIME` (unix epoch seconds; session cache)
 
 ## Run Live Integration Suite
 ```bash
@@ -60,13 +62,17 @@ Examples are embedded directly in:
 This project intentionally keeps execution in curl-only format for assistant usage.
 
 ## Security
-- token source is strictly `GOOGLE_API_TOKEN` env;
+- token is minted from `GOOGLE_ACCESS_JSON_BASE64` for scopes:
+  - `https://www.googleapis.com/auth/cloud-platform`
+  - `https://www.googleapis.com/auth/spreadsheets`
+  - `https://www.googleapis.com/auth/drive.readonly`
+- `GOOGLE_API_TOKEN` and `GOOGLE_API_TOKEN_EXPIRE_TIME` are session cache vars managed by runner;
 - no token hardcoding;
 - no token logging in outputs;
 - destructive operations must be explicitly confirmed by operator policy.
 
 ## Troubleshooting
-- `401 UNAUTHENTICATED`: refresh OAuth access token (`ya29...`) in `.e2e.env`.
+- `401 UNAUTHENTICATED`: check `GOOGLE_ACCESS_JSON_BASE64` validity and service-account access to spreadsheet.
 - `403 PERMISSION_DENIED`: missing scopes or no access to spreadsheet.
 - `404 NOT_FOUND`: invalid spreadsheetId/sheetId/range.
 - rate limits/timeouts: reduce request burst or increase timeout.
